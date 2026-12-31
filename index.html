@@ -15,7 +15,7 @@ header{display:flex;gap:8px;padding:8px}
 button,label.btn{font:inherit;color:#eee;background:#222;border:1px solid #444;border-radius:10px;padding:10px 12px;text-align:center}
 header label{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:15px}
 .on{background:#2f5f85!important;border-color:#4a7fa5!important}
-input{display:none}
+input[type=file]{display:none}
 #stage{flex:1;min-height:0;display:flex;flex-direction:column}
 #v{flex:1;min-height:0;width:100%;object-fit:contain;background:#000}
 #sub{min-height:30%;max-height:45%;overflow:auto;padding:8px 12px;text-align:center;display:flex;flex-direction:column;justify-content:center;gap:6px}
@@ -24,6 +24,16 @@ input{display:none}
 #sub div.bl{filter:blur(7px)}
 /* picture hidden, sound and gestures stay */
 #stage.black #v{opacity:0}
+#wrap{flex:1;min-height:0;position:relative;overflow:hidden}
+#wrap #v{position:absolute;inset:0;height:100%}
+#cover{position:absolute;left:0;right:0;background:#1c1c1c;border-block:1px solid #555;display:none}
+#cover.show{display:block}
+#grip{position:absolute;right:0;top:0;bottom:0;width:56px;display:flex;align-items:center;justify-content:center;color:#888;font-size:20px}
+#seek{display:flex;align-items:center;gap:10px;padding:0 12px;font-size:12px;color:#999;font-variant-numeric:tabular-nums}
+#track{flex:1;height:34px;position:relative;touch-action:none}
+#track:before{content:"";position:absolute;left:0;right:0;top:15px;height:4px;border-radius:2px;background:#333}
+#fill{position:absolute;left:0;top:15px;height:4px;border-radius:2px;background:#4a7fa5;width:0}
+#knob{position:absolute;top:8px;left:0;width:18px;height:18px;margin-left:-9px;border-radius:50%;background:#ddd}
 #info{font-size:13px;color:#888;text-align:center;padding:2px 8px;min-height:20px}
 nav{display:flex;gap:8px;padding:8px}
 nav button{flex:1;font-size:22px;min-height:54px}
@@ -35,13 +45,18 @@ nav #bAll{font-size:15px}
 <header>
  <label class="btn" id="lMedia"><span id="tMedia"></span><input type="file" id="fMedia" accept="video/*,audio/*"></label>
  <label class="btn" id="lSubs"><span id="tSubs"></span><input type="file" id="fSubs"></label>
+ <button id="bCover" aria-label="Cover bar">▬</button>
  <button id="bBlack" aria-label="Black screen">⬛</button>
  <button id="bLang">中</button>
 </header>
 <div id="stage">
- <video id="v" playsinline webkit-playsinline preload="auto"></video>
+ <div id="wrap">
+  <video id="v" playsinline webkit-playsinline preload="auto"></video>
+  <div id="cover"><div id="grip">↕</div></div>
+ </div>
  <div id="sub"></div>
 </div>
+<div id="seek"><span id="tNow">0:00</span><div id="track"><div id="fill"></div><div id="knob"></div></div><span id="tEnd">0:00</span></div>
 <div id="info"></div>
 <nav>
  <button id="bPrev">⏮</button>
@@ -52,8 +67,8 @@ nav #bAll{font-size:15px}
 <script>
 'use strict';
 const $=id=>document.getElementById(id),V=$('v');
-const T={en:{media:'Video',subs:'Subtitles',all:'▶ Play on',pause:'❚❚ Pause',hint:'Choose a video and a subtitle file.',how:'Swipe ← previous, → next · tap picture to repeat · tap a line to read',bad:'No subtitle lines found in that file.',fail:'This file cannot be played here.'},
- zh:{media:'选视频',subs:'选字幕',all:'▶ 连续播放',pause:'❚❚ 暂停',hint:'请选一个视频和一个字幕文件。',how:'左滑上一句，右滑下一句 · 点画面重放 · 点字幕看字',bad:'这个文件里没有读到字幕。',fail:'这个文件在这里放不了。'}};
+const T={en:{media:'Video',subs:'Subtitles',all:'▶ Play on',pause:'❚❚ Pause',hint:'Choose a video and a subtitle file.',how:'Swipe ↑ → next, ↓ ← previous · tap picture to repeat · tap a line to read',bad:'No subtitle lines found in that file.',fail:'This file cannot be played here.'},
+ zh:{media:'选视频',subs:'选字幕',all:'▶ 连续播放',pause:'❚❚ 暂停',hint:'请选一个视频和一个字幕文件。',how:'上滑、右滑下一句，下滑、左滑上一句 · 点画面重放 · 点字幕看字',bad:'这个文件里没有读到字幕。',fail:'这个文件在这里放不了。'}};
 let lang='en',cues=[],cur=0,see=[0,0],stopAt=null,all=false,names={},note='';
 const tr=k=>T[lang][k];
 function labels(){
@@ -97,10 +112,46 @@ function playOn(){
  if(all&&!V.paused){V.pause();return}
  all=true;stopAt=null;if(V.ended)V.currentTime=0;play();labels();
 }
+/* progress bar: tap or drag */
+const clock=x=>isFinite(x)?Math.floor(x/60)+':'+String(Math.floor(x%60)).padStart(2,'0'):'0:00';
+const at=t=>{let k=0;while(k+1<cues.length&&cues[k+1].s<=t+.05)k++;return k};
+function progress(){
+ const d=V.duration||0,p=d?Math.min(1,V.currentTime/d)*100:0;
+ $('fill').style.width=$('knob').style.left=p+'%';$('tNow').textContent=clock(V.currentTime);$('tEnd').textContent=clock(d);
+}
+let seeking=false;
+function seekTo(x){
+ const d=V.duration;if(!names.media||!isFinite(d))return;
+ const r=$('track').getBoundingClientRect();V.currentTime=Math.max(0,Math.min(1,(x-r.left)/r.width))*d;
+ stopAt=null;all=!V.paused;
+ if(cues.length){const k=at(V.currentTime);if(k!==cur){select(k);paint()}}
+ progress();labels();
+}
+$('track').addEventListener('pointerdown',e=>{seeking=true;$('track').setPointerCapture(e.pointerId);seekTo(e.clientX)});
+$('track').addEventListener('pointermove',e=>{if(seeking)seekTo(e.clientX)});
+['pointerup','pointercancel'].forEach(n=>$('track').addEventListener(n,()=>seeking=false));
+/* cover bar for subtitles burned into the picture */
+let top_=0,high=0;
+function place(){
+ const H=$('wrap').clientHeight;high=Math.max(.05,Math.min(.6,high));top_=Math.max(0,Math.min(1-high,top_));
+ $('cover').style.top=top_*H+'px';$('cover').style.height=high*H+'px';
+}
+/* first position: over the bottom of the picture itself, not the black margin */
+function fresh(){
+ const W=$('wrap').clientWidth,H=$('wrap').clientHeight,h=V.videoHeight?Math.min(H,W*V.videoHeight/V.videoWidth):H;
+ high=Math.max(34,h*.18)/H;top_=((H+h)/2)/H-high-h*.02/H;place();
+}
+$('bCover').onclick=()=>{const on=$('cover').classList.toggle('show');$('bCover').classList.toggle('on',on);if(on){if(!high)fresh();else place()}};
+let drag=null;
+$('cover').addEventListener('pointerdown',e=>{e.stopPropagation();drag={y:e.clientY,t:top_,h:high,size:e.target.id==='grip'};$('cover').setPointerCapture(e.pointerId)});
+$('cover').addEventListener('pointermove',e=>{if(!drag)return;const d=(e.clientY-drag.y)/$('wrap').clientHeight;if(drag.size)high=drag.h+d;else top_=drag.t+d;place()});
+['pointerup','pointercancel'].forEach(n=>$('cover').addEventListener(n,e=>{e.stopPropagation();drag=null}));
+addEventListener('resize',()=>{if(high)setTimeout(place,100)});
 (function loop(){
+ progress();
  if(stopAt!==null&&!V.paused&&!V.seeking&&V.currentTime>=stopAt){V.pause();stopAt=null}
  if(all&&!V.paused&&!V.seeking&&cues.length){
-  let k=0;while(k+1<cues.length&&cues[k+1].s<=V.currentTime+.05)k++;
+  const k=at(V.currentTime);
   if(k!==cur){select(k);paint()}
  }
  requestAnimationFrame(loop);
@@ -113,7 +164,7 @@ $('fMedia').onchange=e=>{
  const f=e.target.files[0];if(!f)return;if(url)URL.revokeObjectURL(url);
  url=URL.createObjectURL(f);note='';names.media=f.name;V.src=url;V.load();cur=0;see=[0,0];stopAt=null;all=false;paint();
 };
-V.addEventListener('loadedmetadata',()=>{rest();paint()});
+V.addEventListener('loadedmetadata',()=>{rest();paint();high=0;if($('cover').classList.contains('show'))fresh()});
 V.addEventListener('error',()=>{if(!names.media)return;names.media='';note='fail';labels()});
 $('fSubs').onchange=async e=>{
  const f=e.target.files[0];if(!f)return;const list=parse(decode(await f.arrayBuffer()));
@@ -129,7 +180,9 @@ $('stage').addEventListener('pointerdown',e=>{down=true;x0=e.clientX;y0=e.client
 $('stage').addEventListener('pointercancel',()=>down=false);
 $('stage').addEventListener('pointerup',e=>{
  if(!down)return;down=false;const dx=e.clientX-x0,dy=e.clientY-y0;
+ /* up or right: next; down or left: previous */
  if(Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)*1.3){one(cur+(dx<0?-1:1));return}
+ if(Math.abs(dy)>45&&Math.abs(dy)>Math.abs(dx)*1.3){one(cur+(dy<0?1:-1));return}
  if(Math.hypot(dx,dy)>12)return;
  const t=document.elementFromPoint(e.clientX,e.clientY);
  if(t===V)one(cur);
